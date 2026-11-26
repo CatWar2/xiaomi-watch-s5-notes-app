@@ -1,22 +1,193 @@
 <template>
-  <div class="page">
-    <div class="header" onclick="goBack">
-      <text class="back-title">‹ {{ title || "Note" }}</text>
+  <stack class="root-stack">
+    <div class="page">
+      <div class="{{ dimMode ? 'header-dim' : 'header' }}">
+        <div class="back-area" onclick="goBack">
+          <text class="{{ dimMode ? 'back-title-dim' : 'back-title' }}">‹ {{ title }}</text>
+        </div>
+        <div class="{{ dimMode ? 'aa-btn-dim' : 'aa-btn' }}" onclick="toggleDisplayMenu">
+          <text class="{{ dimMode ? 'aa-btn-text-dim' : 'aa-btn-text' }}">Aa</text>
+        </div>
+        <div
+          if="{{sections.length > 0}}"
+          class="{{ dimMode ? 'ideas-btn-dim' : 'ideas-btn' }}"
+          onclick="toggleIdeas"
+        >
+          <text class="{{ dimMode ? 'ideas-btn-text-dim' : 'ideas-btn-text' }}">{{
+            showIdeas ? "✕" : "☰"
+          }}</text>
+        </div>
+      </div>
+
+      <div if="{{loading}}" class="loading-box">
+        <text class="loading-text">Se încarcă...</text>
+      </div>
+
+      <list if="{{!loading && showIdeas}}" class="ideas-list">
+        <list-item
+          for="{{sections}}"
+          class="{{ dimMode ? 'idea-pick-item-dim' : 'idea-pick-item' }}"
+          type="ideaPick"
+          onclick="jumpToSection($idx)"
+        >
+          <div class="idea-pick-row">
+            <div class="{{ dimMode ? 'idea-pick-dot-dim' : 'idea-pick-dot' }}"></div>
+            <text class="{{ dimMode ? 'idea-pick-text-dim' : 'idea-pick-text' }}">{{
+              $item.label
+            }}</text>
+          </div>
+        </list-item>
+        <list-item class="item-spacer" type="ideaSpacer">
+          <text class="text-spacer"> </text>
+        </list-item>
+      </list>
+
+      <list
+        id="bodyList"
+        if="{{!loading && !showIdeas}}"
+        class="body-list"
+        onclick="onBodyAreaTap"
+        onlongpress="onBodyLongPress"
+      >
+        <list-item
+          for="{{lines}}"
+          class="item-{{ $item.type }}{{ $item.sized ? '-' + fontSize : '' }}{{ dimMode && $item.dimBg ? '-dim' : '' }}"
+          type="{{ $item.type }}{{ $item.sized ? '-' + fontSize : '' }}"
+          onclick="onBodyItemTap($idx)"
+          onlongpress="onBodyLongPress"
+        >
+          <text
+            class="text-{{ $item.type }}{{ $item.sized ? '-' + fontSize : '' }}{{ dimMode ? '-dim' : '' }}"
+            >{{ $item.text }}</text
+          >
+        </list-item>
+      </list>
     </div>
 
-    <list class="body-list">
-      <list-item for="{{lines}}" class="line-item" type="line">
-        <text class="line-text">{{ $item }}</text>
-      </list-item>
-    </list>
-  </div>
+    <div if="{{showDisplayMenu}}" class="display-overlay">
+      <text class="disp-title">Afișaj &amp; Ceas</text>
+
+      <text class="disp-label">Mărime font</text>
+      <div class="disp-row">
+        <div
+          class="{{ fontSize === 's' ? 'disp-chip-active' : 'disp-chip' }}"
+          onclick="setFontSize('s')"
+        >
+          <text class="disp-chip-text">S</text>
+        </div>
+        <div
+          class="{{ fontSize === 'm' ? 'disp-chip-active' : 'disp-chip' }}"
+          onclick="setFontSize('m')"
+        >
+          <text class="disp-chip-text">M</text>
+        </div>
+        <div
+          class="{{ fontSize === 'l' ? 'disp-chip-active' : 'disp-chip' }}"
+          onclick="setFontSize('l')"
+        >
+          <text class="disp-chip-text">L</text>
+        </div>
+      </div>
+
+      <text class="disp-label">Luminozitate</text>
+      <div class="disp-row">
+        <div
+          class="{{ !dimMode ? 'disp-chip-wide-active' : 'disp-chip-wide' }}"
+          onclick="setDimMode(false)"
+        >
+          <text class="disp-chip-text">Normal</text>
+        </div>
+        <div
+          class="{{ dimMode ? 'disp-chip-wide-active' : 'disp-chip-wide' }}"
+          onclick="setDimMode(true)"
+        >
+          <text class="disp-chip-text">Dim</text>
+        </div>
+      </div>
+
+      <div class="disp-clock-btn" onclick="openClock">
+        <text class="disp-clock-text">Ceas · {{ clockTime }}</text>
+      </div>
+
+      <div class="disp-close-btn" onclick="closeDisplayMenu">
+        <text class="disp-close-text">Înapoi la text</text>
+      </div>
+    </div>
+
+    <div if="{{showClock}}" class="clock-overlay" onlongpress="closeClock">
+      <text class="clock-time">{{ clockTime }}</text>
+      <text class="clock-date">{{ clockDate }}</text>
+      <text class="clock-hint">Ține apăsat pt revenire</text>
+    </div>
+  </stack>
 </template>
 
 <script>
 import router from "@system.router"
+import storage from "@system.storage"
+import noteSession from "../../common/noteSession"
+
+var FONT_MAX_CHARS = {
+  s: 31,
+  m: 26,
+  l: 21
+}
+var MAX_LINES_PER_PART = 85
+var INLINE_IDEAS_LIMIT = 5
+var BATCH_SIZE = 24
+var STORAGE_KEY = "saved_notes"
+var PREF_FONT_KEY = "pref_font_size"
+var PREF_DIM_KEY = "pref_dim_mode"
+var DOUBLE_TAP_MIN_MS = 70
+var DOUBLE_TAP_MAX_MS = 800
+
+var WEEKDAYS_RO = ["Dum", "Lun", "Mar", "Mie", "Joi", "Vin", "Sâm"]
+var MONTHS_RO = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+
+var currentRawBody = ""
+var parsedParts = []
+var parsedSections = []
+var initTimer = null
+var batchTimer = null
+var scrollTimer = null
+var clockTimer = null
+var lastTextTapMs = 0
+var lastInteractiveTapMs = 0
+var clockOpenedAtMs = 0
+
+function clearAllTimers() {
+  if (initTimer) {
+    clearTimeout(initTimer)
+    initTimer = null
+  }
+  if (batchTimer) {
+    clearTimeout(batchTimer)
+    batchTimer = null
+  }
+  if (scrollTimer) {
+    clearTimeout(scrollTimer)
+    scrollTimer = null
+  }
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
+}
+
+function pad2(n) {
+  return n < 10 ? "0" + n : String(n)
+}
+
+function formatClockNow() {
+  var d = new Date()
+  return {
+    time: pad2(d.getHours()) + ":" + pad2(d.getMinutes()),
+    date: WEEKDAYS_RO[d.getDay()] + ", " + d.getDate() + " " + MONTHS_RO[d.getMonth()]
+  }
+}
 
 function wrapText(text, maxChars) {
-  var limit = maxChars || 26
+  var limit = maxChars || FONT_MAX_CHARS.m
   if (!text) return [""]
   var normalized = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n")
   var paragraphs = normalized.split("\n")
@@ -57,69 +228,1237 @@ function wrapText(text, maxChars) {
   return lines.length > 0 ? lines : [""]
 }
 
+function extractHeadingText(line) {
+  var s = line.trim()
+  if (!s) return null
+
+  // Only user-chosen headings (# Title .. #### Title) become watch sections.
+  var mdMatch = s.match(/^#{1,4}\s+(.+)$/)
+  if (mdMatch) {
+    return mdMatch[1].trim()
+  }
+
+  return null
+}
+
+function shortLabel(text, num) {
+  var clean = String(text || "")
+    .replace(/^#{1,4}\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (clean.length > 26) {
+    clean = clean.slice(0, 23).trim() + "..."
+  }
+  return num + ". " + clean
+}
+
+function buildDocumentModel(bodyText, fontSizeKey, noteTitle) {
+  var maxChars = FONT_MAX_CHARS[fontSizeKey] || FONT_MAX_CHARS.m
+  var normalized = String(bodyText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+  var rawParagraphs = normalized.split("\n")
+
+  var allItems = []
+  var rawSections = []
+
+  for (var i = 0; i < rawParagraphs.length; i++) {
+    var para = rawParagraphs[i].trim()
+    if (para === "") {
+      if (allItems.length > 0 && allItems[allItems.length - 1].type !== "blank") {
+        allItems.push({ type: "blank", text: " ", sized: false, dimBg: false })
+      }
+      continue
+    }
+
+    var headingText = extractHeadingText(para)
+    if (headingText !== null) {
+      rawSections.push({
+        rawTitle: headingText,
+        globalIdx: allItems.length
+      })
+      var hWrapped = wrapText(headingText, maxChars)
+      for (var hw = 0; hw < hWrapped.length; hw++) {
+        allItems.push({ type: "heading", text: hWrapped[hw], sized: true, dimBg: false })
+      }
+    } else {
+      var wrapped = wrapText(para, maxChars)
+      for (var w = 0; w < wrapped.length; w++) {
+        allItems.push({ type: "line", text: wrapped[w], sized: true, dimBg: false })
+      }
+    }
+  }
+
+  if (allItems.length === 0) {
+    allItems.push({ type: "line", text: "(Empty note)", sized: true, dimBg: false })
+  }
+
+  // Partition allItems into safe chunks (<= MAX_LINES_PER_PART) so Watch S5 LVGL never OOMs.
+  var parts = []
+  var partStartIndices = []
+  var start = 0
+  while (start < allItems.length) {
+    var end = start + MAX_LINES_PER_PART
+    if (end >= allItems.length) {
+      end = allItems.length
+    } else {
+      var bestBreak = -1
+      for (var b = end; b > start + 35; b--) {
+        if (allItems[b - 1].type === "blank") {
+          bestBreak = b
+          break
+        }
+        if (allItems[b] && allItems[b].type === "heading") {
+          bestBreak = b
+          break
+        }
+      }
+      if (bestBreak > start) {
+        end = bestBreak
+      }
+    }
+    partStartIndices.push(start)
+    parts.push(allItems.slice(start, end))
+    start = end
+  }
+
+  // Map sections to (partIndex, localLineIndex)
+  var sections = []
+  for (var k = 0; k < rawSections.length; k++) {
+    var gIdx = rawSections[k].globalIdx
+    var pIdx = parts.length - 1
+    for (var p = 0; p < partStartIndices.length; p++) {
+      var nextStart = p + 1 < partStartIndices.length ? partStartIndices[p + 1] : allItems.length
+      if (gIdx >= partStartIndices[p] && gIdx < nextStart) {
+        pIdx = p
+        break
+      }
+    }
+    sections.push({
+      idx: k,
+      label: shortLabel(rawSections[k].rawTitle, k + 1),
+      partIndex: pIdx,
+      localLineIndex: gIdx - partStartIndices[pIdx]
+    })
+  }
+
+  // Add Prev / Next part navigation rows for multi-part long notes.
+  if (parts.length > 1) {
+    for (var m = 0; m < parts.length; m++) {
+      if (m > 0) {
+        parts[m].unshift({
+          type: "prev",
+          text: "◀ Partea " + m + " / " + parts.length,
+          sized: false,
+          dimBg: true
+        })
+        for (var s1 = 0; s1 < sections.length; s1++) {
+          if (sections[s1].partIndex === m) {
+            sections[s1].localLineIndex += 1
+          }
+        }
+      }
+      if (m < parts.length - 1) {
+        parts[m].push({
+          type: "next",
+          text: "Partea " + (m + 2) + " / " + parts.length + " ▶",
+          sized: false,
+          dimBg: true
+        })
+      }
+    }
+  }
+
+  // Prepend an inline "Idei principale" section at the top of Part 1 when user chose sections.
+  if (sections.length > 0 && parts.length > 0) {
+    var headerItems = [
+      {
+        type: "ideaHeader",
+        text: "IDEI PRINCIPALE (" + sections.length + ")",
+        sized: false,
+        dimBg: false
+      }
+    ]
+    var inlineCount = Math.min(sections.length, INLINE_IDEAS_LIMIT)
+    for (var n = 0; n < inlineCount; n++) {
+      headerItems.push({
+        type: "idea",
+        text: "› " + sections[n].label,
+        secIdx: n,
+        sized: false,
+        dimBg: true
+      })
+    }
+    if (sections.length > INLINE_IDEAS_LIMIT) {
+      headerItems.push({
+        type: "ideaMore",
+        text: "Vezi toate ideile (" + sections.length + ") ›",
+        sized: false,
+        dimBg: true
+      })
+    }
+    headerItems.push({
+      type: "divider",
+      text: "──────────────────",
+      sized: false,
+      dimBg: false
+    })
+
+    var offset = headerItems.length
+    parts[0] = headerItems.concat(parts[0])
+    for (var s0 = 0; s0 < sections.length; s0++) {
+      if (sections[s0].partIndex === 0) {
+        sections[s0].localLineIndex += offset
+      }
+    }
+  }
+
+  // Prepend full title in its own framed card at the very top of Part 1.
+  var cleanTitle = String(noteTitle || "").trim()
+  if (cleanTitle && parts.length > 0) {
+    var titleLines = wrapText(cleanTitle, 21)
+    if (titleLines.length > 5) {
+      titleLines = titleLines.slice(0, 5)
+    }
+    var cardType = "titleCard" + titleLines.length
+    parts[0].unshift({
+      type: cardType,
+      text: titleLines.join("\n"),
+      sized: false,
+      dimBg: true
+    })
+    for (var st = 0; st < sections.length; st++) {
+      if (sections[st].partIndex === 0) {
+        sections[st].localLineIndex += 1
+      }
+    }
+  }
+
+  // Add bottom overscroll spacer to every part so final lines scroll cleanly above the round bezel.
+  for (var sp = 0; sp < parts.length; sp++) {
+    parts[sp].push({
+      type: "spacer",
+      text: " ",
+      sized: false,
+      dimBg: false
+    })
+  }
+
+  return {
+    parts: parts,
+    sections: sections
+  }
+}
+
 export default {
   protected: {
+    noteIndex: "",
+    noteTitle: "",
     title: "",
     body: ""
   },
 
   private: {
-    lines: []
+    loading: true,
+    showIdeas: false,
+    showDisplayMenu: false,
+    showClock: false,
+    fontSize: "m",
+    dimMode: false,
+    clockTime: "00:00",
+    clockDate: "",
+    lines: [],
+    sections: [],
+    partIndex: 0,
+    totalParts: 1
   },
 
   onInit() {
-    this.lines = wrapText(this.body, 26)
+    clearAllTimers()
+    currentRawBody = ""
+    parsedParts = []
+    parsedSections = []
+    lastTextTapMs = 0
+    this.title = this.noteTitle || this.title || "Note"
+    this.loading = true
+    this.refreshClockStrings()
+    this.loadDisplayPrefs()
+  },
+
+  onReady() {
+    var self = this
+    // Defer heavy parsing until after screen transition completes to avoid screen flicker/reset.
+    initTimer = setTimeout(function () {
+      initTimer = null
+      self.resolveAndRenderNote()
+    }, 60)
+  },
+
+  onDestroy() {
+    clearAllTimers()
+    currentRawBody = ""
+    parsedParts = []
+    parsedSections = []
+    lastTextTapMs = 0
+  },
+
+  loadDisplayPrefs() {
+    var self = this
+    storage.get({
+      key: PREF_FONT_KEY,
+      success(val) {
+        if (val === "s" || val === "m" || val === "l") {
+          var changed = self.fontSize !== val
+          self.fontSize = val
+          if (changed && !self.loading && currentRawBody !== "") {
+            self.rebuildForCurrentSettings()
+          }
+        }
+      }
+    })
+    storage.get({
+      key: PREF_DIM_KEY,
+      success(val) {
+        self.dimMode = val === "1"
+      }
+    })
+  },
+
+  refreshClockStrings() {
+    var now = formatClockNow()
+    this.clockTime = now.time
+    this.clockDate = now.date
+  },
+
+  startClockTicker() {
+    if (clockTimer) return
+    var self = this
+    this.refreshClockStrings()
+    clockTimer = setInterval(function () {
+      self.refreshClockStrings()
+    }, 1000)
+  },
+
+  stopClockTickerIfUnused() {
+    if (!this.showClock && !this.showDisplayMenu && clockTimer) {
+      clearInterval(clockTimer)
+      clockTimer = null
+    }
+  },
+
+  toggleDisplayMenu() {
+    if (this.loading) return
+    lastTextTapMs = 0
+    this.showClock = false
+    this.showDisplayMenu = !this.showDisplayMenu
+    if (this.showDisplayMenu) {
+      this.startClockTicker()
+    } else {
+      this.stopClockTickerIfUnused()
+    }
+  },
+
+  closeDisplayMenu() {
+    lastTextTapMs = 0
+    this.showDisplayMenu = false
+    this.stopClockTickerIfUnused()
+  },
+
+  setFontSize(size) {
+    if (size !== "s" && size !== "m" && size !== "l") return
+    if (this.fontSize === size) return
+    this.fontSize = size
+    storage.set({
+      key: PREF_FONT_KEY,
+      value: size
+    })
+    this.rebuildForCurrentSettings()
+  },
+
+  setDimMode(enabled) {
+    var next = Boolean(enabled)
+    this.dimMode = next
+    storage.set({
+      key: PREF_DIM_KEY,
+      value: next ? "1" : "0"
+    })
+  },
+
+  openClock() {
+    lastTextTapMs = 0
+    clockOpenedAtMs = new Date().getTime()
+    this.showDisplayMenu = false
+    this.showClock = true
+    this.startClockTicker()
+  },
+
+  closeClock() {
+    if (new Date().getTime() - clockOpenedAtMs < 350) {
+      return
+    }
+    lastTextTapMs = 0
+    this.showClock = false
+    this.stopClockTickerIfUnused()
+  },
+
+  resolveAndRenderNote() {
+    var self = this
+    var session = noteSession.get()
+    if (session && (this.noteIndex === "" || String(session.index) === String(this.noteIndex))) {
+      this.title = session.title || this.title
+      this.applyNoteBody(session.body || "")
+      return
+    }
+    if (this.body) {
+      this.applyNoteBody(this.body)
+      return
+    }
+    storage.get({
+      key: STORAGE_KEY,
+      success(raw) {
+        var resolvedBody = ""
+        try {
+          var data = typeof raw === "string" ? JSON.parse(raw) : raw
+          var arr = Array.isArray(data) ? data : data && data.notes ? data.notes : []
+          var idx = parseInt(self.noteIndex, 10)
+          if (!isNaN(idx) && arr[idx]) {
+            self.title = arr[idx].title ? String(arr[idx].title) : self.title
+            resolvedBody = arr[idx].body ? String(arr[idx].body) : ""
+          }
+        } catch (e) {
+          console.log("fallback storage parse error:", e)
+        }
+        self.applyNoteBody(resolvedBody)
+      },
+      fail() {
+        self.applyNoteBody("")
+      }
+    })
+  },
+
+  applyNoteBody(bodyText) {
+    currentRawBody = String(bodyText || "")
+    var doc = buildDocumentModel(currentRawBody, this.fontSize, this.title)
+    parsedParts = doc.parts
+    parsedSections = doc.sections
+    this.totalParts = parsedParts.length
+    this.sections = parsedSections
+    this.showIdeas = false
+    this.renderPart(0, -1)
+  },
+
+  rebuildForCurrentSettings() {
+    var keepPart = this.partIndex
+    var doc = buildDocumentModel(currentRawBody, this.fontSize, this.title)
+    parsedParts = doc.parts
+    parsedSections = doc.sections
+    this.totalParts = parsedParts.length
+    this.sections = parsedSections
+    if (keepPart >= parsedParts.length) {
+      keepPart = Math.max(0, parsedParts.length - 1)
+    }
+    this.renderPart(keepPart, -1)
+  },
+
+  renderPart(pIdx, focusLineIndex) {
+    if (batchTimer) {
+      clearTimeout(batchTimer)
+      batchTimer = null
+    }
+    if (scrollTimer) {
+      clearTimeout(scrollTimer)
+      scrollTimer = null
+    }
+
+    var targetList = parsedParts[pIdx] || []
+    this.partIndex = pIdx
+    this.loading = false
+
+    var initialCount =
+      typeof focusLineIndex === "number" && focusLineIndex >= 0
+        ? Math.min(targetList.length, Math.max(BATCH_SIZE, focusLineIndex + 16))
+        : Math.min(targetList.length, BATCH_SIZE)
+
+    this.lines = targetList.slice(0, initialCount)
+
+    if (typeof focusLineIndex === "number" && focusLineIndex >= 0) {
+      this.scheduleScrollTo(focusLineIndex)
+    }
+
+    if (initialCount < targetList.length) {
+      this.scheduleNextBatch(pIdx, initialCount)
+    }
+  },
+
+  scheduleNextBatch(pIdx, currentCount) {
+    var self = this
+    batchTimer = setTimeout(function () {
+      batchTimer = null
+      if (self.partIndex !== pIdx) return
+      var targetList = parsedParts[pIdx] || []
+      var nextCount = Math.min(targetList.length, currentCount + BATCH_SIZE)
+      var slice = targetList.slice(currentCount, nextCount)
+      for (var i = 0; i < slice.length; i++) {
+        self.lines.push(slice[i])
+      }
+      if (nextCount < targetList.length) {
+        self.scheduleNextBatch(pIdx, nextCount)
+      }
+    }, 22)
+  },
+
+  scheduleScrollTo(targetIdx) {
+    var self = this
+    if (scrollTimer) {
+      clearTimeout(scrollTimer)
+      scrollTimer = null
+    }
+    scrollTimer = setTimeout(function () {
+      scrollTimer = null
+      try {
+        var el = self.$element("bodyList")
+        if (el && el.scrollTo) {
+          el.scrollTo({
+            index: targetIdx,
+            behavior: "smooth"
+          })
+        }
+      } catch (e) {
+        console.log("scrollTo error:", e)
+      }
+    }, 90)
+  },
+
+  toggleIdeas() {
+    if (this.loading || parsedSections.length === 0) return
+    lastTextTapMs = 0
+    this.showDisplayMenu = false
+    this.showClock = false
+    this.stopClockTickerIfUnused()
+    this.showIdeas = !this.showIdeas
+  },
+
+  jumpToSection(secIdx) {
+    var sec = parsedSections[secIdx]
+    if (!sec) return
+    lastTextTapMs = 0
+    this.showIdeas = false
+
+    if (this.partIndex !== sec.partIndex) {
+      this.renderPart(sec.partIndex, sec.localLineIndex)
+      return
+    }
+
+    var targetList = parsedParts[sec.partIndex] || []
+    if (this.lines.length <= sec.localLineIndex) {
+      var needed = Math.min(targetList.length, sec.localLineIndex + 16)
+      var extra = targetList.slice(this.lines.length, needed)
+      for (var i = 0; i < extra.length; i++) {
+        this.lines.push(extra[i])
+      }
+    }
+    this.scheduleScrollTo(sec.localLineIndex)
+  },
+
+  onBodyItemTap(idx) {
+    var item = this.lines[idx]
+    if (!item) {
+      this.registerReadingTap()
+      return
+    }
+    var now = new Date().getTime()
+    if (item.type === "idea" && typeof item.secIdx === "number") {
+      lastTextTapMs = 0
+      lastInteractiveTapMs = now
+      this.jumpToSection(item.secIdx)
+      return
+    }
+    if (item.type === "ideaMore") {
+      lastTextTapMs = 0
+      lastInteractiveTapMs = now
+      this.showIdeas = true
+      return
+    }
+    if (item.type === "next" && this.partIndex + 1 < this.totalParts) {
+      lastTextTapMs = 0
+      lastInteractiveTapMs = now
+      this.renderPart(this.partIndex + 1, 0)
+      return
+    }
+    if (item.type === "prev" && this.partIndex > 0) {
+      lastTextTapMs = 0
+      lastInteractiveTapMs = now
+      this.renderPart(this.partIndex - 1, 0)
+      return
+    }
+    this.registerReadingTap()
+  },
+
+  onBodyAreaTap() {
+    this.registerReadingTap()
+  },
+
+  onBodyLongPress() {
+    if (this.loading || this.showIdeas || this.showDisplayMenu || this.showClock) return
+    this.openClock()
+  },
+
+  registerReadingTap() {
+    if (this.loading || this.showIdeas || this.showDisplayMenu || this.showClock) return
+    var now = new Date().getTime()
+    if (now - lastInteractiveTapMs < 250) {
+      return
+    }
+    var delta = now - lastTextTapMs
+    if (lastTextTapMs > 0 && delta >= DOUBLE_TAP_MIN_MS && delta <= DOUBLE_TAP_MAX_MS) {
+      lastTextTapMs = 0
+      this.openClock()
+      return
+    }
+    if (delta < DOUBLE_TAP_MIN_MS && lastTextTapMs > 0) {
+      // Ignore bubbled duplicate click from child list-item to parent list.
+      return
+    }
+    lastTextTapMs = now
   },
 
   goBack() {
+    if (this.showClock) {
+      this.closeClock()
+      return
+    }
+    if (this.showDisplayMenu) {
+      this.closeDisplayMenu()
+      return
+    }
+    if (this.showIdeas) {
+      this.showIdeas = false
+      return
+    }
     router.back()
   }
 }
 </script>
 
 <style>
+.root-stack {
+  width: 240px;
+  height: 240px;
+  background-color: #000000;
+}
+
 .page {
   width: 240px;
   height: 240px;
   flex-direction: column;
   background-color: #000000;
-  padding: 26px 22px;
+  padding: 24px 20px;
 }
 
-.header {
-  justify-content: center;
+.header,
+.header-dim {
+  flex-direction: row;
   align-items: center;
-  padding-left: 14px;
-  padding-right: 14px;
-  padding-bottom: 8px;
+  justify-content: space-between;
+  padding-left: 8px;
+  padding-right: 8px;
+  padding-bottom: 6px;
   border-bottom-width: 1px;
   border-bottom-color: #242938;
 }
 
-.back-title {
-  font-size: 15px;
+.header-dim {
+  border-bottom-color: #141820;
+}
+
+.back-area {
+  flex: 1;
+  align-items: center;
+  padding-right: 4px;
+}
+
+.back-title,
+.back-title-dim {
+  font-size: 13px;
   font-weight: bold;
   color: #4fc3f7;
   lines: 1;
   text-overflow: ellipsis;
-  text-align: center;
 }
 
-.body-list {
+.back-title-dim {
+  color: #5b82a0;
+}
+
+.aa-btn,
+.aa-btn-dim {
+  width: 28px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 12px;
+  background-color: #21262d;
+  justify-content: center;
+  align-items: center;
+}
+
+.aa-btn-dim {
+  background-color: #12161d;
+}
+
+.aa-btn-text,
+.aa-btn-text-dim {
+  font-size: 11px;
+  font-weight: bold;
+  color: #e6edf3;
+}
+
+.aa-btn-text-dim {
+  color: #7d8590;
+}
+
+.ideas-btn,
+.ideas-btn-dim {
+  width: 28px;
+  height: 24px;
+  border-radius: 12px;
+  background-color: #1e3a5f;
+  justify-content: center;
+  align-items: center;
+}
+
+.ideas-btn-dim {
+  background-color: #121d2b;
+}
+
+.ideas-btn-text,
+.ideas-btn-text-dim {
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.ideas-btn-text-dim {
+  color: #7d8590;
+}
+
+.loading-box {
+  flex: 1;
+  justify-content: center;
+  align-items: center;
+}
+
+.loading-text {
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.ideas-list {
   flex: 1;
   width: 100%;
   padding-top: 6px;
 }
 
-.line-item {
+.idea-pick-item,
+.idea-pick-item-dim {
+  height: 36px;
+  width: 100%;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background-color: #161822;
+  padding-left: 8px;
+  padding-right: 8px;
+  align-items: center;
+}
+
+.idea-pick-item-dim {
+  background-color: #0d1016;
+}
+
+.idea-pick-row {
+  flex-direction: row;
+  align-items: center;
+  flex: 1;
+}
+
+.idea-pick-dot,
+.idea-pick-dot-dim {
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background-color: #4fc3f7;
+  margin-right: 7px;
+}
+
+.idea-pick-dot-dim {
+  background-color: #3c6280;
+}
+
+.idea-pick-text,
+.idea-pick-text-dim {
+  flex: 1;
+  font-size: 13px;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.idea-pick-text-dim {
+  color: #7d8590;
+}
+
+.body-list {
+  flex: 1;
+  width: 100%;
+  padding-top: 4px;
+}
+
+.item-ideaHeader {
   height: 22px;
   width: 100%;
   align-items: center;
 }
 
-.line-text {
+.text-ideaHeader,
+.text-ideaHeader-dim {
+  font-size: 10px;
+  font-weight: bold;
+  color: #8ab4f8;
+  lines: 1;
+}
+
+.text-ideaHeader-dim {
+  color: #4d6785;
+}
+
+.item-idea,
+.item-idea-dim {
+  height: 30px;
+  width: 100%;
+  margin-bottom: 3px;
+  border-radius: 6px;
+  background-color: #141c2b;
+  padding-left: 8px;
+  padding-right: 8px;
+  align-items: center;
+}
+
+.item-idea-dim {
+  background-color: #0d121b;
+}
+
+.text-idea,
+.text-idea-dim {
+  font-size: 12px;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.text-idea-dim {
+  color: #7d8590;
+}
+
+.item-ideaMore,
+.item-ideaMore-dim {
+  height: 28px;
+  width: 100%;
+  margin-bottom: 3px;
+  border-radius: 6px;
+  background-color: #1e3a5f;
+  justify-content: center;
+  align-items: center;
+}
+
+.item-ideaMore-dim {
+  background-color: #121d2b;
+}
+
+.text-ideaMore,
+.text-ideaMore-dim {
+  font-size: 11px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.text-ideaMore-dim {
+  color: #7d8590;
+}
+
+.item-divider {
+  height: 14px;
+  width: 100%;
+  justify-content: center;
+  align-items: center;
+}
+
+.text-divider,
+.text-divider-dim {
+  font-size: 10px;
+  color: #2b3245;
+  text-align: center;
+}
+
+.text-divider-dim {
+  color: #181c26;
+}
+
+.item-heading-s {
+  height: 22px;
+  width: 100%;
+  align-items: center;
+}
+
+.item-heading-m {
+  height: 25px;
+  width: 100%;
+  align-items: center;
+}
+
+.item-heading-l {
+  height: 29px;
+  width: 100%;
+  align-items: center;
+}
+
+.text-heading-s,
+.text-heading-s-dim {
+  font-size: 11px;
+  font-weight: bold;
+  color: #4fc3f7;
+  lines: 1;
+}
+
+.text-heading-m,
+.text-heading-m-dim {
+  font-size: 13px;
+  font-weight: bold;
+  color: #4fc3f7;
+  lines: 1;
+}
+
+.text-heading-l,
+.text-heading-l-dim {
+  font-size: 16px;
+  font-weight: bold;
+  color: #4fc3f7;
+  lines: 1;
+}
+
+.text-heading-s-dim,
+.text-heading-m-dim,
+.text-heading-l-dim {
+  color: #4b7a9b;
+}
+
+.item-line-s {
+  height: 19px;
+  width: 100%;
+  align-items: center;
+}
+
+.item-line-m {
+  height: 22px;
+  width: 100%;
+  align-items: center;
+}
+
+.item-line-l {
+  height: 26px;
+  width: 100%;
+  align-items: center;
+}
+
+.text-line-s,
+.text-line-s-dim {
+  font-size: 11px;
+  color: #e8eaed;
+  lines: 1;
+}
+
+.text-line-m,
+.text-line-m-dim {
   font-size: 13px;
   color: #e8eaed;
   lines: 1;
+}
+
+.text-line-l,
+.text-line-l-dim {
+  font-size: 16px;
+  color: #e8eaed;
+  lines: 1;
+}
+
+.text-line-s-dim,
+.text-line-m-dim,
+.text-line-l-dim {
+  color: #7d8590;
+}
+
+.item-blank {
+  height: 10px;
+  width: 100%;
+}
+
+.text-blank,
+.text-blank-dim,
+.text-spacer,
+.text-spacer-dim {
+  font-size: 6px;
+  color: #000000;
+}
+
+.item-spacer {
+  height: 76px;
+  width: 100%;
+}
+
+.item-titleCard1,
+.item-titleCard2,
+.item-titleCard3,
+.item-titleCard4,
+.item-titleCard5,
+.item-titleCard1-dim,
+.item-titleCard2-dim,
+.item-titleCard3-dim,
+.item-titleCard4-dim,
+.item-titleCard5-dim {
+  width: 100%;
+  margin-bottom: 6px;
+  padding-left: 10px;
+  padding-right: 10px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  border-radius: 8px;
+  border-width: 1px;
+  border-color: #2f6294;
+  background-color: #0f1d30;
+  justify-content: center;
+  align-items: center;
+}
+
+.item-titleCard1-dim,
+.item-titleCard2-dim,
+.item-titleCard3-dim,
+.item-titleCard4-dim,
+.item-titleCard5-dim {
+  border-color: #1d354f;
+  background-color: #0a121d;
+}
+
+.item-titleCard1,
+.item-titleCard1-dim {
+  height: 36px;
+}
+
+.item-titleCard2,
+.item-titleCard2-dim {
+  height: 54px;
+}
+
+.item-titleCard3,
+.item-titleCard3-dim {
+  height: 72px;
+}
+
+.item-titleCard4,
+.item-titleCard4-dim {
+  height: 90px;
+}
+
+.item-titleCard5,
+.item-titleCard5-dim {
+  height: 108px;
+}
+
+.text-titleCard1,
+.text-titleCard2,
+.text-titleCard3,
+.text-titleCard4,
+.text-titleCard5,
+.text-titleCard1-dim,
+.text-titleCard2-dim,
+.text-titleCard3-dim,
+.text-titleCard4-dim,
+.text-titleCard5-dim {
+  font-size: 13px;
+  font-weight: bold;
+  color: #79c0ff;
+  text-align: center;
+}
+
+.text-titleCard1-dim,
+.text-titleCard2-dim,
+.text-titleCard3-dim,
+.text-titleCard4-dim,
+.text-titleCard5-dim {
+  color: #5b82a0;
+}
+
+.item-prev,
+.item-next,
+.item-prev-dim,
+.item-next-dim {
+  height: 34px;
+  width: 100%;
+  margin-top: 4px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background-color: #1e3a5f;
+  justify-content: center;
+  align-items: center;
+}
+
+.item-prev-dim,
+.item-next-dim {
+  background-color: #121d2b;
+}
+
+.text-prev,
+.text-next,
+.text-prev-dim,
+.text-next-dim {
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.text-prev-dim,
+.text-next-dim {
+  color: #7d8590;
+}
+
+/* Display & Clock overlay */
+.display-overlay {
+  width: 240px;
+  height: 240px;
+  background-color: #000000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 26px;
+}
+
+.disp-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #4fc3f7;
+  margin-bottom: 6px;
+}
+
+.disp-label {
+  font-size: 10px;
+  color: #8b949e;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.disp-row {
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.disp-chip,
+.disp-chip-active {
+  width: 44px;
+  height: 28px;
+  margin-left: 3px;
+  margin-right: 3px;
+  border-radius: 8px;
+  background-color: #161822;
+  justify-content: center;
+  align-items: center;
+}
+
+.disp-chip-active {
+  background-color: #1f6feb;
+}
+
+.disp-chip-wide,
+.disp-chip-wide-active {
+  width: 68px;
+  height: 28px;
+  margin-left: 3px;
+  margin-right: 3px;
+  border-radius: 8px;
+  background-color: #161822;
+  justify-content: center;
+  align-items: center;
+}
+
+.disp-chip-wide-active {
+  background-color: #1f6feb;
+}
+
+.disp-chip-text {
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.disp-clock-btn {
+  width: 136px;
+  height: 28px;
+  margin-top: 6px;
+  border-radius: 14px;
+  background-color: #21262d;
+  justify-content: center;
+  align-items: center;
+}
+
+.disp-clock-text {
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.disp-close-btn {
+  width: 118px;
+  height: 26px;
+  margin-top: 6px;
+  border-radius: 13px;
+  background-color: #1e3a5f;
+  justify-content: center;
+  align-items: center;
+}
+
+.disp-close-text {
+  font-size: 11px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+/* Fullscreen white-on-black live clock */
+.clock-overlay {
+  width: 240px;
+  height: 240px;
+  background-color: #000000;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+.clock-time {
+  font-size: 54px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.clock-date {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #9aa0a6;
+  text-align: center;
+}
+
+.clock-hint {
+  margin-top: 16px;
+  font-size: 10px;
+  color: #484f58;
+  text-align: center;
 }
 </style>

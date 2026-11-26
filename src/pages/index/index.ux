@@ -1,23 +1,83 @@
 <template>
   <div class="page">
     <div class="header">
-      <div class="sync-btn" onclick="syncNotes">
-        <text class="sync-text">{{ syncing ? "Syncing..." : "↻ Sync Notes" }}</text>
+      <div if="{{!editingHost}}" class="header-row">
+        <div class="sync-btn" onclick="syncNotes">
+          <text class="sync-text">{{ syncing ? "Syncing..." : "↻ Sync" }}</text>
+        </div>
+        <div class="ip-btn" onclick="toggleHostEditor">
+          <text class="ip-btn-text">IP</text>
+        </div>
       </div>
-      <text if="{{statusText}}" class="status-text">{{ statusText }}</text>
+      <div if="{{editingHost}}" class="header-row">
+        <div class="save-top-btn" onclick="saveAndSyncHost">
+          <text class="sync-text">✓ Sync</text>
+        </div>
+        <div class="ip-btn" onclick="toggleHostEditor">
+          <text class="ip-btn-text">✕</text>
+        </div>
+      </div>
+      <text if="{{!editingHost && statusText}}" class="status-text">{{ statusText }}</text>
     </div>
 
-    <div if="{{notes.length === 0}}" class="empty-box">
+    <div if="{{editingHost}}" class="host-editor">
+      <text class="{{editorError ? 'host-display-err' : 'host-display'}}">{{ editorError || draftHost || serverHost }}</text>
+
+      <div class="preset-row">
+        <div class="preset-btn" onclick="setPresetHost('192.168.1.100')">
+          <text class="preset-text">Acasă</text>
+        </div>
+        <div class="preset-btn-mob" onclick="selectMobilePreset">
+          <text class="preset-text">Mobil</text>
+        </div>
+        <div class="preset-btn-clear" onclick="clearDraftHost">
+          <text class="preset-text">Șterge</text>
+        </div>
+      </div>
+
+      <div class="keypad">
+        <div class="key-row">
+          <div class="key" onclick="appendChar('1')"><text class="key-t">1</text></div>
+          <div class="key" onclick="appendChar('2')"><text class="key-t">2</text></div>
+          <div class="key" onclick="appendChar('3')"><text class="key-t">3</text></div>
+          <div class="key-fn" onclick="backspaceChar"><text class="key-t">⌫</text></div>
+        </div>
+        <div class="key-row">
+          <div class="key" onclick="appendChar('4')"><text class="key-t">4</text></div>
+          <div class="key" onclick="appendChar('5')"><text class="key-t">5</text></div>
+          <div class="key" onclick="appendChar('6')"><text class="key-t">6</text></div>
+          <div class="key-fn" onclick="appendChar('.')"><text class="key-t">.</text></div>
+        </div>
+        <div class="key-row">
+          <div class="key" onclick="appendChar('7')"><text class="key-t">7</text></div>
+          <div class="key" onclick="appendChar('8')"><text class="key-t">8</text></div>
+          <div class="key" onclick="appendChar('9')"><text class="key-t">9</text></div>
+          <div class="key" onclick="appendChar('0')"><text class="key-t">0</text></div>
+        </div>
+      </div>
+
+      <div class="save-host-btn" onclick="saveAndSyncHost">
+        <text class="save-host-text">✓ Salvează &amp; Sync</text>
+      </div>
+    </div>
+
+    <div if="{{!editingHost && notes.length === 0}}" class="empty-box">
       <text class="empty-text">No cached notes</text>
-      <text class="empty-hint">Tap Sync Notes to fetch</text>
+      <text class="empty-hint">{{ serverHost }}:8765</text>
     </div>
 
-    <list if="{{notes.length > 0}}" class="notes-list">
+    <list if="{{!editingHost && notes.length > 0}}" class="notes-list">
       <list-item for="{{notes}}" class="note-item" type="note" onclick="openNote($idx)">
         <div class="note-row">
           <div class="note-accent"></div>
-          <text class="note-title">{{ $item.title }}</text>
+          <div class="note-col">
+            <text class="note-title">{{ $item.title }}</text>
+            <text if="{{$item.meta}}" class="note-meta">{{ $item.meta }}</text>
+          </div>
         </div>
+      </list-item>
+      <list-item class="note-spacer" type="noteSpacer">
+        <text class="spacer-t"> </text>
       </list-item>
     </list>
   </div>
@@ -25,11 +85,40 @@
 
 <script>
 import fetch from "@system.fetch"
+import network from "@system.network"
 import storage from "@system.storage"
 import router from "@system.router"
+import noteSession from "../../common/noteSession"
 
-var NOTES_URL = "http://127.0.0.1:8765/notes.json"
+var DEFAULT_HOST = "192.168.1.100"
+var PORT = "8765"
 var STORAGE_KEY = "saved_notes"
+var HOST_KEY = "server_host"
+var MOBILE_HOST_KEY = "mobile_host"
+
+// Keep full bodies outside Vue/Vela reactive state to save watch RAM.
+var rawNotesCache = []
+var retryTimer = null
+
+function sanitizeHost(raw) {
+  return String(raw || "").replace(/[^0-9.]/g, "").trim()
+}
+
+function isValidIpv4(ip) {
+  var parts = String(ip || "").split(".")
+  if (parts.length !== 4) return false
+  for (var i = 0; i < 4; i++) {
+    if (!/^\d{1,3}$/.test(parts[i])) return false
+    var n = Number(parts[i])
+    if (n < 0 || n > 255) return false
+  }
+  return true
+}
+
+function buildUrl(host) {
+  var h = sanitizeHost(host) || DEFAULT_HOST
+  return "http://" + h + ":" + PORT + "/notes.json"
+}
 
 function parseNotes(raw) {
   if (!raw) return []
@@ -47,7 +136,8 @@ function parseNotes(raw) {
       if (!item || typeof item !== "object") continue
       result.push({
         title: item.title ? String(item.title) : "Untitled",
-        body: item.body ? String(item.body) : ""
+        body: item.body ? String(item.body) : "",
+        tag: item.tag ? String(item.tag).trim() : ""
       })
     }
     return result
@@ -56,15 +146,74 @@ function parseNotes(raw) {
   }
 }
 
+function formatMeta(body, tag) {
+  var lenStr = ""
+  if (body) {
+    var len = body.length
+    lenStr = len >= 1000 ? (len / 1000).toFixed(1) + "k chars" : len + " chars"
+  }
+  if (tag) {
+    return lenStr ? "[" + tag + "] · " + lenStr : "[" + tag + "]"
+  }
+  return lenStr
+}
+
+function toLightList(items) {
+  var list = []
+  for (var i = 0; i < items.length; i++) {
+    list.push({
+      title: items[i].title,
+      meta: formatMeta(items[i].body, items[i].tag)
+    })
+  }
+  return list
+}
+
 export default {
   private: {
     notes: [],
     syncing: false,
-    statusText: ""
+    statusText: "",
+    serverHost: DEFAULT_HOST,
+    mobileHost: "",
+    editingHost: false,
+    draftHost: DEFAULT_HOST,
+    editorError: ""
   },
 
   onInit() {
+    this.loadSavedHosts()
     this.loadCachedNotes()
+  },
+
+  onDestroy() {
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  },
+
+  loadSavedHosts() {
+    var self = this
+    storage.get({
+      key: HOST_KEY,
+      success(val) {
+        var cleaned = sanitizeHost(val)
+        if (cleaned) {
+          self.serverHost = cleaned
+          self.draftHost = cleaned
+        }
+      }
+    })
+    storage.get({
+      key: MOBILE_HOST_KEY,
+      success(val) {
+        var cleaned = sanitizeHost(val)
+        if (cleaned) {
+          self.mobileHost = cleaned
+        }
+      }
+    })
   },
 
   loadCachedNotes() {
@@ -75,7 +224,8 @@ export default {
         if (!data) return
         var parsed = parseNotes(data)
         if (parsed !== null) {
-          self.notes = parsed
+          rawNotesCache = parsed
+          self.notes = toLightList(parsed)
         }
       },
       fail(data, code) {
@@ -84,15 +234,92 @@ export default {
     })
   },
 
+  toggleHostEditor() {
+    if (this.syncing) return
+    this.editingHost = !this.editingHost
+    this.editorError = ""
+    if (this.editingHost) {
+      this.draftHost = this.serverHost
+    }
+  },
+
+  setPresetHost(ip) {
+    this.editorError = ""
+    this.draftHost = ip
+  },
+
+  selectMobilePreset() {
+    this.editorError = ""
+    this.draftHost = this.mobileHost || "10."
+  },
+
+  clearDraftHost() {
+    this.editorError = ""
+    this.draftHost = ""
+  },
+
+  appendChar(ch) {
+    this.editorError = ""
+    if (this.draftHost.length >= 15) return
+    this.draftHost = this.draftHost + ch
+  },
+
+  backspaceChar() {
+    this.editorError = ""
+    if (this.draftHost.length > 0) {
+      this.draftHost = this.draftHost.slice(0, -1)
+    }
+  },
+
+  saveAndSyncHost() {
+    var cleaned = sanitizeHost(this.draftHost)
+    if (!cleaned) {
+      cleaned = DEFAULT_HOST
+    }
+    if (!isValidIpv4(cleaned)) {
+      this.editorError = "IP invalid"
+      return
+    }
+    this.editorError = ""
+    this.serverHost = cleaned
+    this.draftHost = cleaned
+    this.editingHost = false
+    storage.set({
+      key: HOST_KEY,
+      value: cleaned
+    })
+    if (cleaned !== DEFAULT_HOST) {
+      this.mobileHost = cleaned
+      storage.set({
+        key: MOBILE_HOST_KEY,
+        value: cleaned
+      })
+    }
+    this.syncNotes()
+  },
+
   syncNotes() {
     if (this.syncing) return
-    var self = this
-    self.syncing = true
-    self.statusText = ""
+    if (this.editingHost) {
+      this.saveAndSyncHost()
+      return
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    this.syncing = true
+    this.statusText = this.serverHost
+    this.performFetch(0)
+  },
 
+  performFetch(attempt) {
+    var self = this
+    var targetUrl = buildUrl(self.serverHost)
     fetch.fetch({
-      url: NOTES_URL,
+      url: targetUrl,
       responseType: "text",
+      timeout: 15000,
       success(res) {
         self.syncing = false
         if (res && typeof res.code === "number" && (res.code < 200 || res.code >= 300)) {
@@ -105,7 +332,8 @@ export default {
           self.statusText = "Invalid JSON"
           return
         }
-        self.notes = parsed
+        rawNotesCache = parsed
+        self.notes = toLightList(parsed)
         self.statusText = parsed.length + " note" + (parsed.length === 1 ? "" : "s")
         var jsonStr = typeof rawData === "string" ? rawData : JSON.stringify(parsed)
         storage.set({
@@ -117,21 +345,54 @@ export default {
         })
       },
       fail(errData, errCode) {
+        var codeNum = Number(errCode)
+        if (codeNum === 7 && attempt === 0) {
+          self.statusText = "Reîncerc..."
+          retryTimer = setTimeout(function () {
+            retryTimer = null
+            self.performFetch(1)
+          }, 550)
+          return
+        }
         self.syncing = false
-        self.statusText = "Sync failed" + (errCode ? " (" + errCode + ")" : "")
+        self.diagnoseError(errCode)
         console.log("fetch failed:", errCode, errData)
       }
     })
   },
 
+  diagnoseError(errCode) {
+    var self = this
+    var codeText = errCode ? String(errCode) : "?"
+    try {
+      network.getType({
+        success(data) {
+          var net = data && data.type ? data.type : "unknown"
+          var shortNet = net === "bluetooth" ? "BT" : net
+          self.statusText = "Err " + codeText + " (" + shortNet + ") " + self.serverHost
+        },
+        fail() {
+          self.statusText = "Err " + codeText + " " + self.serverHost
+        }
+      })
+    } catch (e) {
+      self.statusText = "Err " + codeText + " " + self.serverHost
+    }
+  },
+
   openNote(index) {
-    var note = this.notes[index]
+    var note = rawNotesCache[index]
     if (!note) return
+    noteSession.set({
+      index: index,
+      title: note.title,
+      body: note.body
+    })
     router.push({
       uri: "/pages/detail",
       params: {
-        title: note.title,
-        body: note.body
+        noteIndex: String(index),
+        noteTitle: note.title
       }
     })
   }
@@ -144,35 +405,171 @@ export default {
   height: 240px;
   flex-direction: column;
   background-color: #000000;
-  padding: 24px 20px;
+  padding: 18px 20px 20px 20px;
 }
 
 .header {
   flex-direction: column;
   align-items: center;
-  padding-bottom: 6px;
+  padding-bottom: 4px;
 }
 
-.sync-btn {
-  width: 132px;
-  height: 30px;
-  border-radius: 15px;
+.header-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.sync-btn,
+.save-top-btn {
+  width: 96px;
+  height: 26px;
+  border-radius: 13px;
   background-color: #1e3a5f;
   justify-content: center;
   align-items: center;
 }
 
+.save-top-btn {
+  background-color: #1b5e20;
+}
+
 .sync-text {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: bold;
   color: #ffffff;
   text-align: center;
 }
 
+.ip-btn {
+  width: 34px;
+  height: 26px;
+  margin-left: 6px;
+  border-radius: 13px;
+  background-color: #21262d;
+  justify-content: center;
+  align-items: center;
+}
+
+.ip-btn-text {
+  font-size: 11px;
+  font-weight: bold;
+  color: #4fc3f7;
+  text-align: center;
+}
+
 .status-text {
-  margin-top: 3px;
+  margin-top: 2px;
+  max-width: 180px;
   font-size: 10px;
   color: #8ab4f8;
+  text-align: center;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+
+.host-editor {
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.host-display,
+.host-display-err {
+  font-size: 14px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  lines: 1;
+}
+
+.host-display-err {
+  color: #ff7b72;
+}
+
+.preset-row {
+  flex-direction: row;
+  justify-content: center;
+  width: 100%;
+}
+
+.preset-btn,
+.preset-btn-mob,
+.preset-btn-clear {
+  height: 20px;
+  padding-left: 7px;
+  padding-right: 7px;
+  border-radius: 6px;
+  background-color: #162436;
+  justify-content: center;
+  align-items: center;
+}
+
+.preset-btn-mob {
+  margin-left: 5px;
+  background-color: #1a2d24;
+}
+
+.preset-btn-clear {
+  margin-left: 5px;
+  background-color: #2d1619;
+}
+
+.preset-text {
+  font-size: 10px;
+  font-weight: bold;
+  color: #e6edf3;
+}
+
+.keypad {
+  flex-direction: column;
+  width: 100%;
+  align-items: center;
+}
+
+.key-row {
+  flex-direction: row;
+  justify-content: center;
+  margin-bottom: 3px;
+}
+
+.key,
+.key-fn {
+  width: 38px;
+  height: 23px;
+  margin-left: 2px;
+  margin-right: 2px;
+  border-radius: 6px;
+  background-color: #161822;
+  justify-content: center;
+  align-items: center;
+}
+
+.key-fn {
+  background-color: #262c3a;
+}
+
+.key-t {
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.save-host-btn {
+  width: 124px;
+  height: 24px;
+  border-radius: 12px;
+  background-color: #1f6feb;
+  justify-content: center;
+  align-items: center;
+}
+
+.save-host-text {
+  font-size: 11px;
+  font-weight: bold;
+  color: #ffffff;
   text-align: center;
 }
 
@@ -221,18 +618,39 @@ export default {
 
 .note-accent {
   width: 3px;
-  height: 20px;
+  height: 22px;
   border-radius: 2px;
   background-color: #4fc3f7;
   margin-right: 8px;
 }
 
-.note-title {
+.note-col {
   flex: 1;
-  font-size: 15px;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.note-title {
+  font-size: 14px;
   font-weight: bold;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
+}
+
+.note-meta {
+  font-size: 9px;
+  color: #8b949e;
+  lines: 1;
+}
+
+.note-spacer {
+  height: 68px;
+  width: 100%;
+}
+
+.spacer-t {
+  font-size: 6px;
+  color: #000000;
 }
 </style>

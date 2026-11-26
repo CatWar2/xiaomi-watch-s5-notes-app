@@ -10,12 +10,12 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -173,7 +173,7 @@ public class NotesServerService extends Service {
         try {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(InetAddress.getByName("0.0.0.0"), PORT));
+            ss.bind(new InetSocketAddress(PORT));
             serverSocket = ss;
             running = true;
             notifyStateChanged();
@@ -247,6 +247,9 @@ public class NotesServerService extends Service {
             String method = parts.length > 0 ? parts[0] : "GET";
             String rawPath = parts.length > 1 ? parts[1] : "/";
             String path = rawPath.split("\\?", 2)[0];
+            boolean isSelfTest = rawPath.contains("selftest=1");
+            String remote = String.valueOf(client.getRemoteSocketAddress());
+            Log.i("WatchNotesSrv", method + " " + rawPath + " from " + remote);
 
             OutputStream out = client.getOutputStream();
             if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -257,14 +260,17 @@ public class NotesServerService extends Service {
             if ("GET".equalsIgnoreCase(method) && ("/notes.json".equals(path) || "/".equals(path))) {
                 byte[] body = NoteStore.getRawJsonBytes(this);
                 writeResponse(out, "200 OK", "application/json; charset=utf-8", body);
-                lastSyncMillis = System.currentTimeMillis();
-                syncCount++;
-                notifyStateChanged();
+                if (!isSelfTest) {
+                    lastSyncMillis = System.currentTimeMillis();
+                    syncCount++;
+                    notifyStateChanged();
+                }
             } else {
                 byte[] body = "{\"error\":\"Not found\"}\n".getBytes(StandardCharsets.UTF_8);
                 writeResponse(out, "404 Not Found", "application/json; charset=utf-8", body);
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            Log.w("WatchNotesSrv", "Client I/O error: " + e.getMessage());
         } finally {
             try {
                 client.close();

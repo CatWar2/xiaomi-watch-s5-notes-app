@@ -1,8 +1,8 @@
 {
   "package": "com.custom.watchnotes",
   "name": "Watch Notes",
-  "versionName": "1.0.3",
-  "versionCode": 4,
+  "versionName": "1.2.6",
+  "versionCode": 15,
   "minPlatformVersion": 1000,
   "icon": "/common/logo.png",
   "deviceTypeList": [
@@ -11,6 +11,9 @@
   "features": [
     {
       "name": "system.fetch"
+    },
+    {
+      "name": "system.network"
     },
     {
       "name": "system.storage"

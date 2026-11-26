@@ -14,9 +14,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 
 /**
@@ -30,12 +34,14 @@ public final class NoteStore {
         public final int id;
         public final String title;
         public final String body;
+        public final String tag;
         public final String createdAt;
 
-        public Note(int id, String title, String body, String createdAt) {
+        public Note(int id, String title, String body, String tag, String createdAt) {
             this.id = id;
             this.title = title;
             this.body = body;
+            this.tag = tag == null ? "" : tag.trim();
             this.createdAt = createdAt;
         }
 
@@ -44,6 +50,9 @@ public final class NoteStore {
             obj.put("id", id);
             obj.put("title", title);
             obj.put("body", body);
+            if (!tag.isEmpty()) {
+                obj.put("tag", tag);
+            }
             obj.put("created_at", createdAt);
             return obj;
         }
@@ -70,7 +79,7 @@ public final class NoteStore {
         }
     }
 
-    public static Note addNote(Context context, String rawTitle, String rawBody) {
+    public static Note addNote(Context context, String rawTitle, String rawBody, String rawTag) {
         synchronized (LOCK) {
             ensureInitialized(context);
             List<Note> notes = readNotesLocked(context);
@@ -82,7 +91,8 @@ public final class NoteStore {
             }
             String body = rawBody == null ? "" : rawBody.trim();
             String title = normalizeTitle(rawTitle, body);
-            Note created = new Note(maxId + 1, title, body, nowIsoUtc());
+            String tag = normalizeTag(rawTag);
+            Note created = new Note(maxId + 1, title, body, tag, nowIsoUtc());
             notes.add(0, created);
             writeNotesLocked(context, notes);
             return created;
@@ -100,22 +110,124 @@ public final class NoteStore {
         }
     }
 
-    public static boolean updateNote(Context context, int id, String rawTitle, String rawBody) {
+    public static boolean updateNote(Context context, int id, String rawTitle, String rawBody, String rawTag) {
         synchronized (LOCK) {
             ensureInitialized(context);
             List<Note> notes = readNotesLocked(context);
             String body = rawBody == null ? "" : rawBody.trim();
             String title = normalizeTitle(rawTitle, body);
+            String tag = normalizeTag(rawTag);
             for (int i = 0; i < notes.size(); i++) {
                 Note existing = notes.get(i);
                 if (existing.id == id) {
-                    notes.set(i, new Note(id, title, body, existing.createdAt));
+                    notes.set(i, new Note(id, title, body, tag, existing.createdAt));
                     writeNotesLocked(context, notes);
                     return true;
                 }
             }
             return false;
         }
+    }
+
+    public static final int SORT_TITLE_ASC = 1;
+    public static final int SORT_TITLE_DESC = 2;
+    public static final int SORT_NEWEST = 3;
+    public static final int SORT_OLDEST = 4;
+    public static final int SORT_TAG_ASC = 5;
+
+    public static boolean moveNote(Context context, int id, int delta) {
+        if (delta == 0) return false;
+        synchronized (LOCK) {
+            ensureInitialized(context);
+            List<Note> notes = readNotesLocked(context);
+            for (int i = 0; i < notes.size(); i++) {
+                if (notes.get(i).id == id) {
+                    int target = i + delta;
+                    if (target < 0 || target >= notes.size()) {
+                        return false;
+                    }
+                    Collections.swap(notes, i, target);
+                    writeNotesLocked(context, notes);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public static boolean moveNoteToTop(Context context, int id) {
+        synchronized (LOCK) {
+            ensureInitialized(context);
+            List<Note> notes = readNotesLocked(context);
+            for (int i = 1; i < notes.size(); i++) {
+                if (notes.get(i).id == id) {
+                    Note n = notes.remove(i);
+                    notes.add(0, n);
+                    writeNotesLocked(context, notes);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public static void sortNotes(Context context, final int mode) {
+        synchronized (LOCK) {
+            ensureInitialized(context);
+            List<Note> notes = readNotesLocked(context);
+            Collections.sort(notes, new Comparator<Note>() {
+                @Override
+                public int compare(Note a, Note b) {
+                    switch (mode) {
+                        case SORT_TITLE_ASC:
+                            return String.CASE_INSENSITIVE_ORDER.compare(a.title, b.title);
+                        case SORT_TITLE_DESC:
+                            return String.CASE_INSENSITIVE_ORDER.compare(b.title, a.title);
+                        case SORT_NEWEST: {
+                            int cmp = b.createdAt.compareTo(a.createdAt);
+                            return cmp != 0 ? cmp : Integer.compare(b.id, a.id);
+                        }
+                        case SORT_OLDEST: {
+                            int cmp = a.createdAt.compareTo(b.createdAt);
+                            return cmp != 0 ? cmp : Integer.compare(a.id, b.id);
+                        }
+                        case SORT_TAG_ASC: {
+                            boolean aEmpty = a.tag.isEmpty();
+                            boolean bEmpty = b.tag.isEmpty();
+                            if (aEmpty != bEmpty) return aEmpty ? 1 : -1;
+                            int tCmp = String.CASE_INSENSITIVE_ORDER.compare(a.tag, b.tag);
+                            return tCmp != 0 ? tCmp : String.CASE_INSENSITIVE_ORDER.compare(a.title, b.title);
+                        }
+                        default:
+                            return 0;
+                    }
+                }
+            });
+            writeNotesLocked(context, notes);
+        }
+    }
+
+    public static List<String> getAllTags(List<Note> notes) {
+        Set<String> set = new LinkedHashSet<>();
+        if (notes != null) {
+            for (Note n : notes) {
+                if (n.tag != null && !n.tag.isEmpty()) {
+                    set.add(n.tag);
+                }
+            }
+        }
+        List<String> list = new ArrayList<>(set);
+        Collections.sort(list, String.CASE_INSENSITIVE_ORDER);
+        return list;
+    }
+
+    private static String normalizeTag(String rawTag) {
+        if (rawTag == null) return "";
+        String cleaned = rawTag.replaceFirst("^#+", "").replace("\n", " ").trim();
+        if (cleaned.length() > 24) {
+            cleaned = cleaned.substring(0, 24).trim();
+        }
+        return cleaned;
     }
 
     public static int deleteNote(Context context, int id) {
@@ -147,7 +259,7 @@ public final class NoteStore {
         if (body != null && !body.isEmpty()) {
             String[] lines = body.replace("\r\n", "\n").split("\n");
             for (String line : lines) {
-                String candidate = line.trim();
+                String candidate = line.trim().replaceFirst("^#{1,4}\\s+", "").trim();
                 if (!candidate.isEmpty()) {
                     if (candidate.length() > 32) {
                         return candidate.substring(0, 29).trim() + "...";
@@ -170,11 +282,13 @@ public final class NoteStore {
                 1,
                 "Welcome to Watch Notes",
                 "Paste any text in the phone app, tap Add Note, then tap Sync Notes on your Watch S5.\n\nNotes stay cached on the watch for offline reading.",
+                "Info",
                 ts));
         defaults.add(new Note(
                 2,
                 "Quick Tips",
                 "You can also Share text from any Android app directly to Watch Notes.\n\nTap any note on your phone to edit it, or tap Delete to remove it.",
+                "Info",
                 ts));
         writeNotesLocked(context, defaults);
     }
@@ -195,6 +309,7 @@ public final class NoteStore {
                         obj.optInt("id", i + 1),
                         obj.optString("title", "Untitled"),
                         obj.optString("body", ""),
+                        obj.optString("tag", ""),
                         obj.optString("created_at", "")));
             }
         } catch (IOException | JSONException ignored) {
